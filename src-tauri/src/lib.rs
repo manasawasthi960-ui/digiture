@@ -82,6 +82,44 @@ struct ActiveConnectionsReport {
     details: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "PascalCase"))]
+struct IPConfigurationInfo {
+    adapter_name: String,
+    interface_index: u32,
+    ipv4_addresses: Vec<String>,
+    ipv4_prefix_lengths: Vec<u8>,
+    ipv6_addresses: Vec<String>,
+    ipv6_prefix_lengths: Vec<u8>,
+    default_gateways: Vec<String>,
+    dhcp_ipv4_enabled: Option<bool>,
+    dhcp_ipv6_enabled: Option<bool>,
+    dhcp_server: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "PascalCase"))]
+struct DNSAdapterInfo {
+    adapter_name: String,
+    interface_index: u32,
+    dns_servers: Vec<String>,
+    connection_specific_suffix: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DNSAuditReport {
+    success: bool,
+    adapters: Vec<DNSAdapterInfo>,
+    details: String,
+}
+
+#[derive(Serialize)]
+struct IPConfigurationReport {
+    success: bool,
+    configurations: Vec<IPConfigurationInfo>,
+    details: String,
+}
+
 
 
 #[tauri::command]
@@ -241,6 +279,210 @@ ConvertTo-Json -InputObject $items -Depth 5 -Compress
         },
     }
 }
+#[tauri::command]
+fn inspect_ip_configuration() -> IPConfigurationReport {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+
+$items = @(
+    Get-NetAdapter -ErrorAction Stop |
+    ForEach-Object {
+        $adapter = $_
+        $index = $adapter.ifIndex
+
+        $config = Get-NetIPConfiguration `
+            -InterfaceIndex $index `
+            -ErrorAction SilentlyContinue
+
+        $ipv4 = @()
+        $ipv4Prefixes = @()
+        $ipv6 = @()
+        $ipv6Prefixes = @()
+        $gateways = @()
+
+        if ($null -ne $config) {
+            $ipv4 = @(
+                $config.IPv4Address |
+                Where-Object { $null -ne $_ } |
+                ForEach-Object { [string]$_.IPAddress }
+            )
+
+            $ipv4Prefixes = @(
+                $config.IPv4Address |
+                Where-Object { $null -ne $_ } |
+                ForEach-Object { [byte]$_.PrefixLength }
+            )
+
+            $ipv6 = @(
+                $config.IPv6Address |
+                Where-Object { $null -ne $_ } |
+                ForEach-Object { [string]$_.IPAddress }
+            )
+
+            $ipv6Prefixes = @(
+                $config.IPv6Address |
+                Where-Object { $null -ne $_ } |
+                ForEach-Object { [byte]$_.PrefixLength }
+            )
+
+            $gateways = @(
+                $config.IPv4DefaultGateway |
+                Where-Object { $null -ne $_ } |
+                ForEach-Object { [string]$_.NextHop }
+            )
+        }
+
+        $interface4 = Get-NetIPInterface `
+            -InterfaceIndex $index `
+            -AddressFamily IPv4 `
+            -ErrorAction SilentlyContinue
+
+        $interface6 = Get-NetIPInterface `
+            -InterfaceIndex $index `
+            -AddressFamily IPv6 `
+            -ErrorAction SilentlyContinue
+
+        $dhcpServer = $null
+
+        try {
+            $adapterConfig = Get-CimInstance Win32_NetworkAdapterConfiguration `
+                -Filter "InterfaceIndex = $index" `
+                -ErrorAction Stop
+
+            if ($adapterConfig) {
+                $dhcpServer = [string]$adapterConfig.DHCPServer
+                if ([string]::IsNullOrWhiteSpace($dhcpServer)) {
+                    $dhcpServer = $null
+                }
+            }
+        }
+        catch {
+            $dhcpServer = $null
+        }
+
+        [PSCustomObject]@{
+            AdapterName = [string]$adapter.Name
+            InterfaceIndex = [uint32]$index
+            Ipv4Addresses = @($ipv4)
+            Ipv4PrefixLengths = @($ipv4Prefixes)
+            Ipv6Addresses = @($ipv6)
+            Ipv6PrefixLengths = @($ipv6Prefixes)
+            DefaultGateways = @($gateways)
+            DhcpIpv4Enabled = if ($null -ne $interface4) {
+                [bool]($interface4.Dhcp -eq 'Enabled')
+            } else { $null }
+            DhcpIpv6Enabled = if ($null -ne $interface6) {
+                [bool]($interface6.Dhcp -eq 'Enabled')
+            } else { $null }
+            DhcpServer = $dhcpServer
+        }
+    }
+)
+
+ConvertTo-Json -InputObject $items -Depth 5 -Compress
+"#;
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output();
+
+    match output {
+        Ok(output) if output.status.success() => {
+            let json = String::from_utf8_lossy(&output.stdout);
+
+            match serde_json::from_str::<Vec<IPConfigurationInfo>>(&json) {
+                Ok(configurations) => IPConfigurationReport {
+                    success: true,
+                    configurations,
+                    details: "IP configuration inspected successfully.".into(),
+                },
+                Err(error) => IPConfigurationReport {
+                    success: false,
+                    configurations: Vec::new(),
+                    details: format!("Could not parse IP configuration: {error}"),
+                },
+            }
+        }
+
+        Ok(output) => IPConfigurationReport {
+            success: false,
+            configurations: Vec::new(),
+            details: format!(
+                "IP inspection failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        },
+
+        Err(error) => IPConfigurationReport {
+            success: false,
+            configurations: Vec::new(),
+            details: format!("Could not start PowerShell: {error}"),
+        },
+    }
+}
+
+#[tauri::command]
+fn inspect_dns_configuration() -> DNSAuditReport {
+    let script = r#"
+        $items = @(
+            Get-DnsClientServerAddress |
+            Where-Object {
+                $_.ServerAddresses.Count -gt 0
+            } |
+            ForEach-Object {
+                $adapter = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
+
+                [PSCustomObject]@{
+                    AdapterName = if ($adapter) { $adapter.Name } else { $_.InterfaceAlias }
+                    InterfaceIndex = $_.InterfaceIndex
+                    DnsServers = @($_.ServerAddresses)
+                    ConnectionSpecificSuffix = $adapter.DnsSuffix
+                }
+            }
+        )
+
+        ConvertTo-Json -InputObject $items -Depth 4 -Compress
+    "#;
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output();
+
+    match output {
+        Ok(result) if result.status.success() => {
+            let json = String::from_utf8_lossy(&result.stdout);
+
+            match serde_json::from_str::<Vec<DNSAdapterInfo>>(&json) {
+                Ok(adapters) => DNSAuditReport {
+                    success: true,
+                    adapters,
+                    details: "DNS configuration inspected successfully. No settings were changed.".into(),
+                },
+                Err(error) => DNSAuditReport {
+                    success: false,
+                    adapters: Vec::new(),
+                    details: format!("Could not parse DNS information: {error}"),
+                },
+            }
+        }
+
+        Ok(result) => DNSAuditReport {
+            success: false,
+            adapters: Vec::new(),
+            details: format!(
+                "DNS inspection failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            ),
+        },
+
+        Err(error) => DNSAuditReport {
+            success: false,
+            adapters: Vec::new(),
+            details: format!("Could not run DNS inspection: {error}"),
+        },
+    }
+}
+
 
 #[derive(Serialize, Deserialize)]
 struct JunkFileCandidate {
@@ -1484,6 +1726,8 @@ pub fn run() {
     audit_privacy_permissions,
     inspect_network_adapters,
     inspect_active_connections,
+    inspect_ip_configuration,
+    inspect_dns_configuration,
     scan_junk_files,
     verify_junk_files,
     cleanup_junk_files    

@@ -113,6 +113,79 @@ struct DNSAuditReport {
     details: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "PascalCase"))]
+struct WiFiSecurityInfo {
+    interface_name: String,
+    state: String,
+
+    #[serde(rename(deserialize = "SSID"))]
+    ssid: String,
+
+    authentication: String,
+    cipher: String,
+    signal: String,
+    radio_type: String,
+}
+
+#[derive(Serialize)]
+struct WiFiSecurityReport {
+    success: bool,
+    networks: Vec<WiFiSecurityInfo>,
+    details: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NetworkFinding {
+    title: String,
+    description: String,
+    severity: String,
+    confidence: String,
+    source: String,
+    evidence: Vec<String>,
+    recommendation: String,
+}
+
+#[derive(Serialize)]
+struct NetworkDetectionReport {
+    success: bool,
+    total_findings: usize,
+    high_findings: usize,
+    medium_findings: usize,
+    low_findings: usize,
+    findings: Vec<NetworkFinding>,
+    details: String,
+}
+
+#[derive(Deserialize)]
+struct NetworkAdapterAnalysisInput {
+    name: String,
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct IPConfigurationAnalysisInput {
+    adapter_name: String,
+    interface_index: u32,
+    default_gateways: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DNSAdapterAnalysisInput {
+    adapter_name: String,
+    interface_index: u32,
+    dns_servers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WiFiSecurityAnalysisInput {
+    state: String,
+    ssid: String,
+    authentication: String,
+    cipher: String,
+}
+
+
 #[derive(Serialize)]
 struct IPConfigurationReport {
     success: bool,
@@ -480,6 +553,221 @@ fn inspect_dns_configuration() -> DNSAuditReport {
             adapters: Vec::new(),
             details: format!("Could not run DNS inspection: {error}"),
         },
+    }
+}
+
+#[tauri::command]
+fn inspect_wifi_security() -> WiFiSecurityReport {
+    let script = r#"
+        $output = netsh.exe wlan show interfaces 2>&1 | Out-String
+
+        $blocks = [regex]::Split(
+            $output,
+            '(?m)(?=^\s*Name\s*:)'
+        )
+
+        $networks = @(
+            foreach ($block in $blocks) {
+                if ($block -match '(?m)^\s*Name\s*:') {
+
+                    function Get-FieldValue($text, $label) {
+                        $pattern = "(?m)^\s*$([regex]::Escape($label))\s*:\s*(.*)$"
+
+                        if ($text -match $pattern) {
+                            return $Matches[1].Trim()
+                        }
+
+                        return "Unavailable"
+                    }
+
+                    [PSCustomObject]@{
+                        InterfaceName = Get-FieldValue $block "Name"
+                        State = Get-FieldValue $block "State"
+                        SSID = Get-FieldValue $block "SSID"
+                        Authentication = Get-FieldValue $block "Authentication"
+                        Cipher = Get-FieldValue $block "Cipher"
+                        Signal = Get-FieldValue $block "Signal"
+                        RadioType = Get-FieldValue $block "Radio type"
+                    }
+                }
+            }
+        )
+
+        ConvertTo-Json -InputObject $networks -Depth 4 -Compress
+    "#;
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output();
+
+    match output {
+        Ok(result) if result.status.success() => {
+            let json = String::from_utf8_lossy(&result.stdout);
+
+            match serde_json::from_str::<Vec<WiFiSecurityInfo>>(&json) {
+                Ok(networks) => WiFiSecurityReport {
+                    success: true,
+                    networks,
+                    details: "Wi-Fi security information inspected. No network settings were changed.".into(),
+                },
+                Err(error) => WiFiSecurityReport {
+                    success: false,
+                    networks: Vec::new(),
+                    details: format!("Could not parse Wi-Fi information: {error}"),
+                },
+            }
+        }
+
+        Ok(result) => WiFiSecurityReport {
+            success: false,
+            networks: Vec::new(),
+            details: format!(
+                "Wi-Fi inspection failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            ),
+        },
+
+        Err(error) => WiFiSecurityReport {
+            success: false,
+            networks: Vec::new(),
+            details: format!("Could not run Wi-Fi inspection: {error}"),
+        },
+    }
+}
+
+
+#[tauri::command]
+fn analyze_network_configuration(
+    adapters: Vec<NetworkAdapterAnalysisInput>,
+    ip_configurations: Vec<IPConfigurationAnalysisInput>,
+    dns_adapters: Vec<DNSAdapterAnalysisInput>,
+    wifi_networks: Vec<WiFiSecurityAnalysisInput>,
+) -> NetworkDetectionReport {
+    let mut findings: Vec<NetworkFinding> = Vec::new();
+
+    // 1. Inspect Wi-Fi authentication and encryption.
+    for network in &wifi_networks {
+        if !network.state.eq_ignore_ascii_case("connected") {
+            continue;
+        }
+
+        let authentication = network.authentication.to_lowercase();
+        let cipher = network.cipher.to_lowercase();
+
+        if authentication.contains("open") {
+            findings.push(NetworkFinding {
+                title: "Open Wi-Fi Network".into(),
+                description: "The connected Wi-Fi network reports no authentication protection.".into(),
+                severity: "High".into(),
+                confidence: "High".into(),
+                source: "Wi-Fi Security Inspection".into(),
+                evidence: vec![
+                    format!("Network: {}", network.ssid),
+                    format!("Authentication: {}", network.authentication),
+                ],
+                recommendation: "Avoid transmitting sensitive information over an open network. Prefer a trusted, secured network.".into(),
+            });
+        } else if authentication.contains("wep")
+            || cipher.contains("wep")
+            || cipher.contains("tkip")
+        {
+            findings.push(NetworkFinding {
+                title: "Weak Wi-Fi Security".into(),
+                description: "The connected network reports an older or weaker security method.".into(),
+                severity: "Medium".into(),
+                confidence: "High".into(),
+                source: "Wi-Fi Security Inspection".into(),
+                evidence: vec![
+                    format!("Network: {}", network.ssid),
+                    format!("Authentication: {}", network.authentication),
+                    format!("Cipher: {}", network.cipher),
+                ],
+                recommendation: "Prefer a network using modern WPA2-AES or WPA3 security.".into(),
+            });
+        }
+    }
+
+    // 2. Inspect active network adapters for missing gateways.
+    for adapter in &adapters {
+        if !adapter.status.eq_ignore_ascii_case("up") {
+            continue;
+        }
+
+        let configuration = ip_configurations
+            .iter()
+            .find(|config| config.interface_index > 0
+                && config.adapter_name.eq_ignore_ascii_case(&adapter.name));
+
+        if let Some(config) = configuration {
+            if config.default_gateways.is_empty() {
+                findings.push(NetworkFinding {
+                    title: "Default Gateway Not Reported".into(),
+                    description: "An active network adapter has no default gateway reported by the IP configuration inspection.".into(),
+                    severity: "Low".into(),
+                    confidence: "Medium".into(),
+                    source: "IP Configuration Inspection".into(),
+                    evidence: vec![
+                        format!("Adapter: {}", adapter.name),
+                        format!("Status: {}", adapter.status),
+                    ],
+                    recommendation: "Check whether this adapter is expected to provide internet or default-route connectivity. Some local-only networks do not require a default gateway.".into(),
+                });
+            }
+        }
+    }
+
+    // 3. Inspect active adapters for missing DNS server information.
+    for adapter in &adapters {
+        if !adapter.status.eq_ignore_ascii_case("up") {
+            continue;
+        }
+
+        let dns_configuration = dns_adapters
+            .iter()
+            .find(|dns| dns.interface_index > 0
+                && dns.adapter_name.eq_ignore_ascii_case(&adapter.name));
+
+        if dns_configuration
+            .map(|dns| dns.dns_servers.is_empty())
+            .unwrap_or(true)
+        {
+            findings.push(NetworkFinding {
+                title: "DNS Servers Not Reported".into(),
+                description: "No DNS server addresses were reported for this active adapter.".into(),
+                severity: "Low".into(),
+                confidence: "Medium".into(),
+                source: "DNS Configuration Audit".into(),
+                evidence: vec![
+                    format!("Adapter: {}", adapter.name),
+                    format!("Status: {}", adapter.status),
+                ],
+                recommendation: "Check whether DNS is configured automatically or manually. This may be normal for some network interfaces.".into(),
+            });
+        }
+    }
+
+    let high_findings = findings.iter()
+        .filter(|finding| finding.severity == "High")
+        .count();
+
+    let medium_findings = findings.iter()
+        .filter(|finding| finding.severity == "Medium")
+        .count();
+
+    let low_findings = findings.iter()
+        .filter(|finding| finding.severity == "Low")
+        .count();
+
+    let total_findings = findings.len();
+
+    NetworkDetectionReport {
+        success: true,
+        total_findings,
+        high_findings,
+        medium_findings,
+        low_findings,
+        findings,
+        details: "Network configuration analysis completed. Findings are potential concerns, not proof of malicious activity. No settings were changed.".into(),
     }
 }
 
@@ -1728,6 +2016,8 @@ pub fn run() {
     inspect_active_connections,
     inspect_ip_configuration,
     inspect_dns_configuration,
+    inspect_wifi_security,
+    analyze_network_configuration,
     scan_junk_files,
     verify_junk_files,
     cleanup_junk_files    

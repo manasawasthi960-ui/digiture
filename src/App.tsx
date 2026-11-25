@@ -141,6 +141,81 @@ type ActiveConnectionsReport = {
   details: string;
 };
 
+type IPConfigurationInfo = {
+  adapter_name: string;
+  interface_index: number;
+  ipv4_addresses: string[];
+  ipv4_prefix_lengths: number[];
+  ipv6_addresses: string[];
+  ipv6_prefix_lengths: number[];
+  default_gateways: string[];
+  dhcp_ipv4_enabled: boolean | null;
+  dhcp_ipv6_enabled: boolean | null;
+  dhcp_server: string | null;
+};
+
+type IPConfigurationReport = {
+  success: boolean;
+  configurations: IPConfigurationInfo[];
+  details: string;
+};
+
+type DNSAdapterInfo = {
+  adapter_name: string;
+  interface_index: number;
+  dns_servers: string[];
+  connection_specific_suffix: string | null;
+};
+
+type DNSAuditReport = {
+  success: boolean;
+  adapters: DNSAdapterInfo[];
+  details: string;
+};
+
+type WiFiSecurityInfo = {
+  interface_name: string;
+  state: string;
+  ssid: string;
+  authentication: string;
+  cipher: string;
+  signal: string;
+  radio_type: string;
+};
+
+type WiFiSecurityReport = {
+  success: boolean;
+  networks: WiFiSecurityInfo[];
+  details: string;
+};
+
+type NetworkFinding = {
+  title: string;
+  description: string;
+  severity: string;
+  confidence: string;
+  source: string;
+  evidence: string[];
+  recommendation: string;
+};
+
+type NetworkDetectionReport = {
+  success: boolean;
+  total_findings: number;
+  high_findings: number;
+  medium_findings: number;
+  low_findings: number;
+  findings: NetworkFinding[];
+  details: string;
+};
+
+type DashboardFinding = {
+  name: string;
+  path: string;
+  severity: string;
+  findings: string[];
+};
+
 type NetworkAuditReport = {
   success: boolean;
   adapters: NetworkAdapterInfo[];
@@ -192,6 +267,30 @@ const [networkReport, setNetworkReport] =
 const [connectionsScanning, setConnectionsScanning] = useState(false);
 
 const [connectionsError, setConnectionsError] = useState("");
+const [ipConfigReport, setIpConfigReport] =
+  useState<IPConfigurationReport | null>(null);
+
+const [dnsReport, setDnsReport] =
+  useState<DNSAuditReport | null>(null);
+const [wifiReport, setWifiReport] =
+  useState<WiFiSecurityReport | null>(null);
+const [wifiScanning, setWifiScanning] = useState(false);
+const [wifiError, setWifiError] = useState("");
+
+const [networkDetectionReport, setNetworkDetectionReport] =
+  useState<NetworkDetectionReport | null>(null);
+
+const [networkDetectionScanning, setNetworkDetectionScanning] =
+  useState(false);
+
+const [networkDetectionError, setNetworkDetectionError] = useState("");
+
+const [dnsScanning, setDnsScanning] = useState(false);
+const [dnsError, setDnsError] = useState("");
+
+const [ipConfigScanning, setIpConfigScanning] = useState(false);
+
+const [ipConfigError, setIpConfigError] = useState("");
 
 const [networkScanning, setNetworkScanning] = useState(false);
 
@@ -207,18 +306,41 @@ const selectedJunkBytes = selectedJunkCandidates.reduce(
   (total, file) => total + file.size_bytes,
   0
 );
+const threatFindings: DashboardFinding[] =
+  scanReport?.results
+    .filter(
+      (result) =>
+        result.findings.length > 0 || result.severity === "Low"
+    )
+    .map((result) => ({
+      name: result.name,
+      path: result.path,
+      severity: result.severity || "Unknown",
+      findings: result.findings,
+    })) ?? [];
 
-const allFindings =
-  scanReport?.results.filter(
-    (result) =>
-      result.findings.length > 0 || result.severity === "Low"
-  ) ?? [];
+const networkFindings: DashboardFinding[] =
+  networkDetectionReport?.findings.map((finding) => ({
+    name: finding.title,
+    path: `Network Auditor | ${finding.source}`,
+    severity: finding.severity,
+    findings: [
+      finding.description,
+      ...finding.evidence,
+      `Recommendation: ${finding.recommendation}`,
+    ],
+  })) ?? [];
+
+const allFindings: DashboardFinding[] = [
+  ...threatFindings,
+  ...networkFindings,
+];
 
 const filteredFindings =
   severityFilter === "All"
     ? allFindings
     : allFindings.filter(
-        (result) => (result.severity || "Unknown") === severityFilter
+        (item) => (item.severity || "Unknown") === severityFilter
       );
 
   async function checkFirewall() {
@@ -535,6 +657,162 @@ async function runConnectionsInspection() {
   }
 }
 
+async function runIPConfigurationInspection() {
+  if (ipConfigScanning) return;
+
+  setIpConfigScanning(true);
+  setIpConfigError("");
+  setIpConfigReport(null);
+
+  try {
+    const result = await invoke<IPConfigurationReport>(
+      "inspect_ip_configuration"
+    );
+
+    setIpConfigReport(result);
+
+    if (!result.success) {
+      setIpConfigError(
+        result.details || "IP configuration inspection failed."
+      );
+    }
+  } catch (error) {
+    setIpConfigReport(null);
+    setIpConfigError(String(error));
+  } finally {
+    setIpConfigScanning(false);
+  }
+}
+
+async function runDNSInspection() {
+  if (dnsScanning) return;
+
+  setDnsScanning(true);
+  setDnsError("");
+  setDnsReport(null);
+
+  try {
+    const result = await invoke<DNSAuditReport>(
+      "inspect_dns_configuration"
+    );
+
+    setDnsReport(result);
+
+    if (!result.success) {
+      setDnsError(
+        result.details || "DNS inspection failed."
+      );
+    }
+  } catch (error) {
+    setDnsReport(null);
+    setDnsError(String(error));
+  } finally {
+    setDnsScanning(false);
+  }
+}
+
+async function runWiFiInspection() {
+  if (wifiScanning) return;
+
+  setWifiScanning(true);
+  setWifiError("");
+  setWifiReport(null);
+
+  try {
+    const result = await invoke<WiFiSecurityReport>(
+      "inspect_wifi_security"
+    );
+
+    setWifiReport(result);
+
+    if (!result.success) {
+      setWifiError(
+        result.details || "Wi-Fi security inspection failed."
+      );
+    }
+  } catch (error) {
+    setWifiReport(null);
+    setWifiError(String(error));
+  } finally {
+    setWifiScanning(false);
+  }
+
+
+}
+
+async function runNetworkDetection() {
+  if (networkDetectionScanning) return;
+
+  setNetworkDetectionScanning(true);
+  setNetworkDetectionError("");
+  setNetworkDetectionReport(null);
+
+  try {
+    // Collect fresh network inspection results.
+    const [
+      adapterResult,
+      ipResult,
+      dnsResult,
+      wifiResult,
+    ] = await Promise.all([
+      invoke<NetworkAuditReport>("inspect_network_adapters"),
+      invoke<IPConfigurationReport>("inspect_ip_configuration"),
+      invoke<DNSAuditReport>("inspect_dns_configuration"),
+      invoke<WiFiSecurityReport>("inspect_wifi_security"),
+    ]);
+
+    if (
+      !adapterResult.success ||
+      !ipResult.success ||
+      !dnsResult.success ||
+      !wifiResult.success
+    ) {
+      throw new Error(
+        "One or more network inspections could not be completed."
+      );
+    }
+
+    // Analyze the collected information.
+    const result = await invoke<NetworkDetectionReport>(
+      "analyze_network_configuration",
+      {
+        adapters: adapterResult.adapters.map((adapter) => ({
+          name: adapter.name,
+          status: adapter.status,
+        })),
+
+        ipConfigurations: ipResult.configurations.map((config) => ({
+          adapter_name: config.adapter_name,
+          interface_index: config.interface_index,
+          default_gateways: config.default_gateways,
+        })),
+
+        dnsAdapters: dnsResult.adapters.map((dns) => ({
+          adapter_name: dns.adapter_name,
+          interface_index: dns.interface_index,
+          dns_servers: dns.dns_servers,
+        })),
+
+        wifiNetworks: wifiResult.networks.map((wifi) => ({
+          state: wifi.state,
+          ssid: wifi.ssid,
+          authentication: wifi.authentication,
+          cipher: wifi.cipher,
+        })),
+      }
+    );
+
+    setNetworkDetectionReport(result);
+
+    if (!result.success) {
+      setNetworkDetectionError(result.details);
+    }
+  } catch (error) {
+    setNetworkDetectionError(String(error));
+  } finally {
+    setNetworkDetectionScanning(false);
+  }
+}
 
 function toggleJunkFileSelection(path: string) {
   setSelectedJunkFiles((previous) =>
@@ -1689,9 +1967,335 @@ function openCleanupReview() {
       </p>
 
     </div>
+ 
+   )}
+
+  {/* IP Configuration Inspection */}
+
+  <div className="panel-heading">
+    <div>
+      <h3>IP Configuration Inspection</h3>
+      <p>Inspect IPv4, IPv6, DHCP and gateway settings.</p>
+    </div>
+
+    <button
+      onClick={runIPConfigurationInspection}
+      disabled={ipConfigScanning}
+    >
+      {ipConfigScanning ? "Inspecting..." : "Inspect IP Configuration"}
+    </button>
+  </div>
+
+  {ipConfigError && (
+    <div className="notice error-notice" role="alert">
+      <strong>IP inspection failed</strong>
+      <p>{ipConfigError}</p>
+    </div>
   )}
 
+  {ipConfigReport?.success && (
+    <div className="firewall-results">
+
+      <h3>
+        Detected IP Configurations ({ipConfigReport.configurations.length})
+      </h3>
+
+      {ipConfigReport.configurations.length > 0 ? (
+        ipConfigReport.configurations.map((config, index) => (
+          <article
+            className="detail-row"
+            key={`${config.interface_index}-${index}`}
+          >
+            <div className="check-info">
+
+              <strong>{config.adapter_name}</strong>
+
+              <p>Interface Index: {config.interface_index}</p>
+
+              <p>
+                IPv4 Addresses:{" "}
+                {config.ipv4_addresses.length > 0
+                  ? config.ipv4_addresses.map((address, i) =>
+                      `${address}/${config.ipv4_prefix_lengths[i] ?? "?"}`
+                    ).join(", ")
+                  : "Not assigned"}
+              </p>
+
+              <p>
+                IPv6 Addresses:{" "}
+                {config.ipv6_addresses.length > 0
+                  ? config.ipv6_addresses.map((address, i) =>
+                      `${address}/${config.ipv6_prefix_lengths[i] ?? "?"}`
+                    ).join(", ")
+                  : "Not assigned"}
+              </p>
+
+              <p>
+                Default Gateways:{" "}
+                {config.default_gateways.length > 0
+                  ? config.default_gateways.join(", ")
+                  : "Not available"}
+              </p>
+
+              <p>
+                IPv4 DHCP:{" "}
+                {config.dhcp_ipv4_enabled === null
+                  ? "Unknown"
+                  : config.dhcp_ipv4_enabled ? "Enabled" : "Disabled"}
+              </p>
+
+              <p>
+                IPv6 DHCP:{" "}
+                {config.dhcp_ipv6_enabled === null
+                  ? "Unknown"
+                  : config.dhcp_ipv6_enabled ? "Enabled" : "Disabled"}
+              </p>
+
+              <p>
+                DHCP Server: {config.dhcp_server || "Not available"}
+              </p>
+
+            </div>
+          </article>
+        ))
+      ) : (
+        <p>No IP configurations were detected.</p>
+      )}
+
+      <p className="result-detail-note">
+        IP configuration was retrieved in read-only mode.
+        No network settings were modified.
+      </p>
+
+    </div>
+  )}
+
+  <div className="check-card">
+  <div className="check-card-header">
+    <div>
+      <h3>DNS Configuration Audit</h3>
+      <p>Inspect DNS servers configured on your network adapters.</p>
+    </div>
+
+    <button
+      className="primary-button"
+      onClick={runDNSInspection}
+      disabled={dnsScanning}
+    >
+      {dnsScanning ? "Inspecting DNS..." : "Inspect DNS Configuration"}
+    </button>
+  </div>
+
+  {dnsError && (
+    <div className="error-message">
+      {dnsError}
+    </div>
+  )}
+
+  {dnsReport?.success && (
+    <div className="network-results">
+      <h4>DNS Inspection Results</h4>
+
+      <p>
+        Adapters inspected: {dnsReport.adapters.length}
+      </p>
+
+      {dnsReport.adapters.map((adapter, index) => (
+        <div className="result-card" key={`${adapter.interface_index}-${index}`}>
+          <h4>{adapter.adapter_name}</h4>
+
+          <p>
+            <strong>Interface Index:</strong>{" "}
+            {adapter.interface_index}
+          </p>
+
+          <p><strong>DNS Servers:</strong></p>
+
+          {adapter.dns_servers.length > 0 ? (
+            <ul>
+              {adapter.dns_servers.map((server, serverIndex) => (
+                <li key={serverIndex}>{server}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>No DNS servers reported.</p>
+          )}
+
+          <p>
+            <strong>Connection-specific DNS suffix:</strong>{" "}
+            {adapter.connection_specific_suffix || "Not configured"}
+          </p>
+        </div>
+      ))}
+    </div>
+  )}
+
+  <p className="security-notice">
+    Read-only inspection. Digiture will not modify your DNS settings.
+  </p>
+</div>
+
+<div className="check-card">
+  <div className="check-card-header">
+    <div>
+      <h3>Wi-Fi Security Inspection</h3>
+      <p>Inspect connected Wi-Fi security and encryption settings.</p>
+    </div>
+<div className="check-card">
+  <div className="check-card-header">
+    <div>
+      <h3>Suspicious Configuration Detection</h3>
+      <p>
+        Analyze network settings for potential security concerns.
+      </p>
+    </div>
+
+    <button
+      className="primary-button"
+      onClick={runNetworkDetection}
+      disabled={networkDetectionScanning}
+    >
+      {networkDetectionScanning
+        ? "Analyzing..."
+        : "Analyze Network Configuration"}
+    </button>
+  </div>
+
+  {networkDetectionError && (
+    <p className="error-message">{networkDetectionError}</p>
+  )}
+
+  {networkDetectionReport && (
+    <div className="network-results">
+      <h4>Analysis Summary</h4>
+
+      <p>
+        Total Findings: {networkDetectionReport.total_findings}
+      </p>
+
+      <p>
+        High: {networkDetectionReport.high_findings} | Medium:{" "}
+        {networkDetectionReport.medium_findings} | Low:{" "}
+        {networkDetectionReport.low_findings}
+      </p>
+
+      {networkDetectionReport.findings.length === 0 ? (
+        <p>No potential configuration concerns were detected.</p>
+      ) : (
+        networkDetectionReport.findings.map((finding, index) => (
+          <div className="result-card" key={index}>
+            <h4>{finding.title}</h4>
+
+            <p>{finding.description}</p>
+
+            <p>
+              <strong>Severity:</strong> {finding.severity}
+            </p>
+
+            <p>
+              <strong>Confidence:</strong> {finding.confidence}
+            </p>
+
+            <p>
+              <strong>Source:</strong> {finding.source}
+            </p>
+
+            <p><strong>Evidence:</strong></p>
+
+            <ul>
+              {finding.evidence.map((item, evidenceIndex) => (
+                <li key={evidenceIndex}>{item}</li>
+              ))}
+            </ul>
+
+            <p>
+              <strong>Recommendation:</strong>{" "}
+              {finding.recommendation}
+            </p>
+          </div>
+        ))
+      )}
+
+      <p>{networkDetectionReport.details}</p>
+    </div>
+  )}
+
+  <p className="security-notice">
+    This analysis identifies potential configuration concerns.
+    Findings are not proof of malicious activity. No network
+    settings are changed.
+  </p>
+</div>
+
+
+    <button
+      className="primary-button"
+      onClick={runWiFiInspection}
+      disabled={wifiScanning}
+    >
+      {wifiScanning ? "Inspecting Wi-Fi..." : "Inspect Wi-Fi Security"}
+    </button>
+  </div>
+
+  {wifiError && (
+    <div className="error-message">
+      {wifiError}
+    </div>
+  )}
+
+  {wifiReport?.success && (
+    <div className="network-results">
+      <h4>Wi-Fi Inspection Results</h4>
+
+      <p>
+        Interfaces detected: {wifiReport.networks.length}
+      </p>
+
+      {wifiReport.networks.length === 0 && (
+        <p>No Wi-Fi interfaces were reported by Windows.</p>
+      )}
+
+      {wifiReport.networks.map((network, index) => (
+        <div className="result-card" key={`${network.interface_name}-${index}`}>
+          <h4>{network.interface_name}</h4>
+
+          <p>
+            <strong>Connection Status:</strong> {network.state}
+          </p>
+
+          <p>
+            <strong>Network Name (SSID):</strong> {network.ssid}
+          </p>
+
+          <p>
+            <strong>Authentication:</strong> {network.authentication}
+          </p>
+
+          <p>
+            <strong>Encryption Cipher:</strong> {network.cipher}
+          </p>
+
+          <p>
+            <strong>Signal Strength:</strong> {network.signal}
+          </p>
+
+          <p>
+            <strong>Radio Type:</strong> {network.radio_type}
+          </p>
+        </div>
+      ))}
+    </div>
+  )}
+
+  <p className="security-notice">
+    Read-only inspection. Digiture will not connect to, disconnect
+    from, or modify any Wi-Fi network.
+  </p>
+</div>
+
 </section>
+
+
 
 
 <section className="checks-panel" id="security-results">

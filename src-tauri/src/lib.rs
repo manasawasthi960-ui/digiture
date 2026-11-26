@@ -5,6 +5,24 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all(deserialize = "PascalCase"))]
+struct StartupEntry {
+    name: Option<String>,
+    command: Option<String>,
+    location: Option<String>,
+    user: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StartupInspectionReport {
+    success: bool,
+    total_entries: usize,
+    entries: Vec<StartupEntry>,
+    details: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct FirewallStatus {
     success: bool,
@@ -2000,6 +2018,83 @@ fn scan_selected_path(path: String) -> ScanReport {
     }
 }
 
+
+#[tauri::command]
+fn inspect_startup_entries() -> StartupInspectionReport {
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+
+        $items = @(
+            Get-CimInstance Win32_StartupCommand |
+            Select-Object Name, Command, Location, User
+        )
+
+        ConvertTo-Json -InputObject $items -Depth 4 -Compress
+    "#;
+
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ])
+        .output();
+
+    match output {
+        Ok(result) => {
+            if !result.status.success() {
+                return StartupInspectionReport {
+                    success: false,
+                    total_entries: 0,
+                    entries: Vec::new(),
+                    details: String::from_utf8_lossy(&result.stderr).to_string(),
+                };
+            }
+
+            let json_output =
+                String::from_utf8_lossy(&result.stdout).trim().to_string();
+
+            let entries: Vec<StartupEntry> =
+                match serde_json::from_str(&json_output) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        return StartupInspectionReport {
+                            success: false,
+                            total_entries: 0,
+                            entries: Vec::new(),
+                            details: format!(
+                                "Could not parse Windows startup information: {}",
+                                error
+                            ),
+                        };
+                    }
+                };
+
+            let total_entries = entries.len();
+
+            StartupInspectionReport {
+                success: true,
+                total_entries,
+                entries,
+                details: String::from(
+                    "Windows startup entries inspected successfully. No settings were changed."
+                ),
+            }
+        }
+
+        Err(error) => StartupInspectionReport {
+            success: false,
+            total_entries: 0,
+            entries: Vec::new(),
+            details: format!(
+                "Could not execute Windows startup inspection: {}",
+                error
+            ),
+        },
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2020,7 +2115,8 @@ pub fn run() {
     analyze_network_configuration,
     scan_junk_files,
     verify_junk_files,
-    cleanup_junk_files    
+    cleanup_junk_files,
+    inspect_startup_entries    
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

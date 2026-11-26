@@ -209,6 +209,21 @@ type NetworkDetectionReport = {
   details: string;
 };
 
+type StartupEntry = {
+  name: string | null;
+  command: string | null;
+  location: string | null;
+  user: string | null;
+};
+
+type StartupInspectionReport = {
+  success: boolean;
+  total_entries: number;
+  entries: StartupEntry[];
+  details: string;
+};
+
+
 type DashboardFinding = {
   name: string;
   path: string;
@@ -280,6 +295,13 @@ const [wifiError, setWifiError] = useState("");
 const [networkDetectionReport, setNetworkDetectionReport] =
   useState<NetworkDetectionReport | null>(null);
 
+  const [startupReport, setStartupReport] =
+  useState<StartupInspectionReport | null>(null);
+
+const [startupScanning, setStartupScanning] = useState(false);
+
+const [startupError, setStartupError] = useState("");
+
 const [networkDetectionScanning, setNetworkDetectionScanning] =
   useState(false);
 
@@ -343,6 +365,30 @@ const filteredFindings =
         (item) => (item.severity || "Unknown") === severityFilter
       );
 
+async function runStartupInspection() {
+  if (startupScanning) return;
+
+  setStartupScanning(true);
+  setStartupError("");
+  setStartupReport(null);
+
+  try {
+    const result = await invoke<StartupInspectionReport>(
+      "inspect_startup_entries"
+    );
+
+    setStartupReport(result);
+
+    if (!result.success) {
+      setStartupError(result.details);
+    }
+  } catch (error) {
+    setStartupError(String(error));
+  } finally {
+    setStartupScanning(false);
+  }
+}
+
   async function checkFirewall() {
     if (checking) return;
     setChecking(true);
@@ -359,6 +405,8 @@ const filteredFindings =
       setChecking(false);
     }
   }
+
+
 
   async function checkAntivirus() {
     if (checkingAntivirus) return;
@@ -1796,6 +1844,84 @@ function openCleanupReview() {
     still be required by running applications. Digiture has not
     deleted or modified any files.
   </p>
+</section>
+
+{/* STARTUP INSPECTOR */}
+<section className="checks-panel" id="startup-inspector">
+
+  <div className="panel-heading">
+    <div>
+      <h2>Startup Inspector</h2>
+      <p>
+        Review applications and commands configured to run when Windows starts.
+      </p>
+    </div>
+
+    <button
+      onClick={runStartupInspection}
+      disabled={startupScanning}
+    >
+      {startupScanning ? "Inspecting..." : "Inspect Startup"}
+    </button>
+  </div>
+
+  {startupError && (
+    <div className="notice error-notice" role="alert">
+      <strong>Startup inspection failed</strong>
+      <p>{startupError}</p>
+    </div>
+  )}
+
+  {startupReport?.success && (
+    <div className="firewall-results">
+
+      <h3>Detected Startup Applications</h3>
+
+      <p>
+        Total startup entries: {startupReport.total_entries}
+      </p>
+
+      {startupReport.entries.length > 0 ? (
+        startupReport.entries.map((entry, index) => (
+          <article
+            className="detail-row"
+            key={`${entry.name}-${index}`}
+          >
+            <div className="check-info">
+
+              <strong>{entry.name || "Unnamed application"}</strong>
+
+              <p>
+                <strong>Launch Command:</strong>{" "}
+                {entry.command || "Not available"}
+              </p>
+
+              <p>
+                <strong>Startup Location:</strong>{" "}
+                {entry.location || "Not available"}
+              </p>
+
+              <p>
+                <strong>User:</strong>{" "}
+                {entry.user || "Not available"}
+              </p>
+
+            </div>
+          </article>
+        ))
+      ) : (
+        <p>No startup entries were reported.</p>
+      )}
+
+      <div className="panel-footer">
+        <span className="footer-dot" />
+        Startup inspection is read-only. No applications or startup settings
+        have been modified.
+      </div>
+
+    </div>
+  )}
+
 </section>
 
 <section className="checks-panel" id="network-auditor">

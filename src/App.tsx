@@ -223,6 +223,53 @@ type StartupInspectionReport = {
   details: string;
 };
 
+type StartupFolderEntry = {
+  name: string;
+  path: string;
+  extension: string;
+  folder_type: string;
+};
+
+type StartupFolderReport = {
+  success: boolean;
+  total_entries: number;
+  entries: StartupFolderEntry[];
+  details: string;
+};
+
+type RegistryStartupEntry = {
+  name: string;
+  command: string;
+  registry_path: string;
+  scope: string;
+};
+
+type RegistryStartupReport = {
+  success: boolean;
+  total_entries: number;
+  entries: RegistryStartupEntry[];
+  details: string;
+};
+
+type StartupFinding = {
+  name: string;
+  command: string;
+  source: string;
+  severity: string;
+  confidence: string;
+  reasons: string[];
+  recommendation: string;
+};
+
+type StartupDetectionReport = {
+  success: boolean;
+  total_findings: number;
+  high_findings: number;
+  medium_findings: number;
+  low_findings: number;
+  findings: StartupFinding[];
+  details: string;
+};
 
 type DashboardFinding = {
   name: string;
@@ -301,6 +348,30 @@ const [networkDetectionReport, setNetworkDetectionReport] =
 const [startupScanning, setStartupScanning] = useState(false);
 
 const [startupError, setStartupError] = useState("");
+
+const [startupFolderReport, setStartupFolderReport] =
+  useState<StartupFolderReport | null>(null);
+
+const [startupFolderScanning, setStartupFolderScanning] =
+  useState(false);
+
+const [startupFolderError, setStartupFolderError] = useState("");
+
+const [registryStartupReport, setRegistryStartupReport] =
+  useState<RegistryStartupReport | null>(null);
+
+const [registryStartupScanning, setRegistryStartupScanning] =
+  useState(false);
+
+const [registryStartupError, setRegistryStartupError] = useState("");
+
+const [startupDetectionReport, setStartupDetectionReport] =
+  useState<StartupDetectionReport | null>(null);
+
+const [startupDetectionScanning, setStartupDetectionScanning] =
+  useState(false);
+
+const [startupDetectionError, setStartupDetectionError] = useState("");
 
 const [networkDetectionScanning, setNetworkDetectionScanning] =
   useState(false);
@@ -386,6 +457,100 @@ async function runStartupInspection() {
     setStartupError(String(error));
   } finally {
     setStartupScanning(false);
+  }
+}
+
+async function runStartupFolderInspection() {
+  if (startupFolderScanning) return;
+
+  setStartupFolderScanning(true);
+  setStartupFolderError("");
+  setStartupFolderReport(null);
+
+  try {
+    const result = await invoke<StartupFolderReport>(
+      "inspect_startup_folders"
+    );
+
+    setStartupFolderReport(result);
+
+    if (!result.success) {
+      setStartupFolderError(result.details);
+    }
+  } catch (error) {
+    setStartupFolderError(String(error));
+  } finally {
+    setStartupFolderScanning(false);
+  }
+}
+
+async function runRegistryStartupInspection() {
+  if (registryStartupScanning) return;
+
+  setRegistryStartupScanning(true);
+  setRegistryStartupError("");
+  setRegistryStartupReport(null);
+
+  try {
+    const result = await invoke<RegistryStartupReport>(
+      "inspect_startup_registry"
+    );
+
+    setRegistryStartupReport(result);
+
+    if (!result.success) {
+      setRegistryStartupError(result.details);
+    }
+  } catch (error) {
+    setRegistryStartupError(String(error));
+  } finally {
+    setRegistryStartupScanning(false);
+  }
+}
+
+async function runStartupDetection() {
+  if (startupDetectionScanning) return;
+
+  setStartupDetectionScanning(true);
+  setStartupDetectionError("");
+  setStartupDetectionReport(null);
+
+  try {
+    // Collect fresh startup inspection results.
+    const [applications, folders, registry] = await Promise.all([
+      invoke<StartupInspectionReport>("inspect_startup_entries"),
+      invoke<StartupFolderReport>("inspect_startup_folders"),
+      invoke<RegistryStartupReport>("inspect_startup_registry"),
+    ]);
+
+    if (!applications.success || !folders.success || !registry.success) {
+      throw new Error("One or more startup inspections failed. Please inspect each section for details.");
+    }
+
+    // Update the displayed inspection reports.
+    setStartupReport(applications);
+    setStartupFolderReport(folders);
+    setRegistryStartupReport(registry);
+
+    // Send all collected entries to the Rust detection engine.
+    const result = await invoke<StartupDetectionReport>(
+      "analyze_startup_entries",
+      {
+        applications: applications.entries,
+        folderEntries: folders.entries,
+        registryEntries: registry.entries,
+      }
+    );
+
+    setStartupDetectionReport(result);
+
+    if (!result.success) {
+      setStartupDetectionError(result.details);
+    }
+  } catch (error) {
+    setStartupDetectionError(String(error));
+  } finally {
+    setStartupDetectionScanning(false);
   }
 }
 
@@ -1921,6 +2086,281 @@ function openCleanupReview() {
 
     </div>
   )}
+
+  {/* STARTUP FOLDER INSPECTION */}
+  <div className="panel-divider" style={{ marginTop: "24px" }} />
+
+  <div className="panel-heading">
+    <div>
+      <h3>Startup Folder Inspection</h3>
+      <p>
+        Inspect files configured to launch automatically through Windows
+        startup folders.
+      </p>
+    </div>
+
+    <button
+      onClick={runStartupFolderInspection}
+      disabled={startupFolderScanning}
+    >
+      {startupFolderScanning
+        ? "Inspecting..."
+        : "Inspect Startup Folders"}
+    </button>
+  </div>
+
+  {startupFolderError && (
+    <div className="notice error-notice" role="alert">
+      <strong>Startup folder inspection failed</strong>
+      <p>{startupFolderError}</p>
+    </div>
+  )}
+
+  {startupFolderReport?.success && (
+    <div className="firewall-results">
+
+      <h3>Detected Startup Folder Files</h3>
+
+      <p>
+        Total files: {startupFolderReport.total_entries}
+      </p>
+
+      {startupFolderReport.entries.length > 0 ? (
+        startupFolderReport.entries.map((entry, index) => (
+          <article
+            className="detail-row"
+            key={`${entry.path}-${index}`}
+          >
+            <div className="check-info">
+
+              <strong>{entry.name}</strong>
+
+              <p>
+                <strong>Full Path:</strong> {entry.path}
+              </p>
+
+              <p>
+                <strong>Extension:</strong>{" "}
+                {entry.extension || "No extension"}
+              </p>
+
+              <p>
+                <strong>Folder Type:</strong> {entry.folder_type}
+              </p>
+
+            </div>
+          </article>
+        ))
+      ) : (
+        <p>No files were found in the inspected startup folders.</p>
+      )}
+
+      <div className="panel-footer">
+        <span className="footer-dot" />
+        Read-only inspection. No startup files were opened, executed,
+        deleted or modified.
+      </div>
+
+    </div>
+  )}
+
+{/* REGISTRY STARTUP INSPECTION */}
+<div className="firewall-results">
+  <div className="panel-heading">
+    <div>
+      <h3>Registry Startup Inspection</h3>
+      <p>
+        Inspect Windows Registry locations that configure applications
+        to run during startup.
+      </p>
+    </div>
+
+    <button
+      onClick={runRegistryStartupInspection}
+      disabled={registryStartupScanning}
+    >
+      {registryStartupScanning
+        ? "Inspecting..."
+        : "Inspect Registry"}
+    </button>
+  </div>
+
+  {registryStartupError && (
+    <div className="notice error-notice" role="alert">
+      <strong>Registry inspection failed</strong>
+      <p>{registryStartupError}</p>
+    </div>
+  )}
+
+  {registryStartupReport?.success && (
+    <>
+      <h3>Detected Registry Startup Entries</h3>
+
+      <p>
+        Total Registry entries: {registryStartupReport.total_entries}
+      </p>
+
+      {registryStartupReport.entries.length > 0 ? (
+        registryStartupReport.entries.map((entry, index) => (
+          <article
+            className="detail-row"
+            key={`${entry.registry_path}-${entry.name}-${index}`}
+          >
+            <div className="check-info">
+              <strong>{entry.name}</strong>
+
+              <p>
+                <strong>Launch Command:</strong>{" "}
+                {entry.command || "Not available"}
+              </p>
+
+              <p>
+                <strong>Registry Location:</strong>{" "}
+                {entry.registry_path}
+              </p>
+
+              <p>
+                <strong>Scope:</strong> {entry.scope}
+              </p>
+            </div>
+          </article>
+        ))
+      ) : (
+        <p>No Registry startup entries were reported.</p>
+      )}
+
+      <div className="panel-footer">
+        <span className="footer-dot" />
+        Registry inspection is read-only. No Registry keys or values
+        have been modified.
+      </div>
+    </>
+  )}
+</div>
+
+{/* STARTUP SUSPICIOUS ENTRY DETECTION */}
+<div className="firewall-results">
+  <div className="panel-heading">
+    <div>
+      <h3>Suspicious Startup Detection</h3>
+      <p>
+        Analyse startup applications, folders and Registry entries
+        for potentially suspicious behaviour.
+      </p>
+    </div>
+
+    <button
+      onClick={runStartupDetection}
+      disabled={startupDetectionScanning}
+    >
+      {startupDetectionScanning
+        ? "Analysing..."
+        : "Analyse Startup Entries"}
+    </button>
+  </div>
+
+  {startupDetectionError && (
+    <div className="notice error-notice" role="alert">
+      <strong>Startup analysis failed</strong>
+      <p>{startupDetectionError}</p>
+    </div>
+  )}
+
+  {startupDetectionReport?.success && (
+    <>
+      <h3>Analysis Results</h3>
+
+      <div className="startup-info-banner">
+  <strong>How Digiture analyses startup entries</strong>
+  <p>
+    Digiture checks startup commands for potentially suspicious
+    patterns. Findings are based on predefined indicators and do
+    not confirm malicious activity. Always review the application
+    and its publisher before taking action.
+  </p>
+</div>
+
+      <p>
+        Potentially suspicious entries:{" "}
+        {startupDetectionReport.total_findings}
+      </p>
+
+      <div className="security-grid">
+  <article className="security-card">
+    <h3>High</h3>
+    <p>{startupDetectionReport.high_findings}</p>
+  </article>
+
+  <article className="security-card">
+    <h3>Medium</h3>
+    <p>{startupDetectionReport.medium_findings}</p>
+  </article>
+
+  <article className="security-card">
+    <h3>Low</h3>
+    <p>{startupDetectionReport.low_findings}</p>
+  </article>
+</div>
+
+      {startupDetectionReport.findings.length > 0 ? (
+        startupDetectionReport.findings.map((finding, index) => (
+          <article
+            className="detail-row"
+            key={`${finding.source}-${finding.name}-${index}`}
+          >
+            <div className="check-info">
+              <strong>{finding.name}</strong>
+
+              <p>
+  <strong>Severity:</strong>{" "}
+  <span
+    className={`startup-severity-badge startup-severity-${finding.severity.toLowerCase()}`}
+  >
+    {finding.severity}
+  </span>
+</p>
+
+              <p>
+                <strong>Confidence:</strong> {finding.confidence}
+              </p>
+
+              <p>
+                <strong>Source:</strong> {finding.source}
+              </p>
+
+              <p>
+                <strong>Command:</strong> {finding.command}
+              </p>
+
+              <strong>Reasons:</strong>
+              <ul>
+                {finding.reasons.map((reason, reasonIndex) => (
+                  <li key={reasonIndex}>{reason}</li>
+                ))}
+              </ul>
+
+              <p>
+                <strong>Recommendation:</strong>{" "}
+                {finding.recommendation}
+              </p>
+            </div>
+          </article>
+        ))
+      ) : (
+        <p>
+          No suspicious startup patterns were detected by the
+          current checks.
+        </p>
+      )}
+
+      <div className="panel-footer">
+        <span className="footer-dot" />
+        Findings are heuristic warnings, not proof of malware.
+        No startup settings were modified.
+      </div>
+    </>
+  )}
+</div>
 
 </section>
 

@@ -7,11 +7,17 @@ use std::process::Command;
 
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all(deserialize = "PascalCase"))]
 struct StartupEntry {
+    #[serde(alias = "Name")]
     name: Option<String>,
+
+    #[serde(alias = "Command")]
     command: Option<String>,
+
+    #[serde(alias = "Location")]
     location: Option<String>,
+
+    #[serde(alias = "User")]
     user: Option<String>,
 }
 
@@ -22,6 +28,69 @@ struct StartupInspectionReport {
     entries: Vec<StartupEntry>,
     details: String,
 }
+
+#[derive(Serialize, Deserialize)]
+struct StartupFolderEntry {
+    name: String,
+    path: String,
+    extension: String,
+    folder_type: String,
+}
+
+#[derive(Serialize)]
+struct StartupFolderReport {
+    success: bool,
+    total_entries: usize,
+    entries: Vec<StartupFolderEntry>,
+    details: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RegistryStartupEntry {
+    #[serde(alias = "Name")]
+    name: String,
+
+    #[serde(alias = "Command")]
+    command: String,
+
+    #[serde(alias = "RegistryPath")]
+    registry_path: String,
+
+    #[serde(alias = "Scope")]
+    scope: String,
+}
+
+#[derive(Serialize)]
+struct RegistryStartupReport {
+    success: bool,
+    total_entries: usize,
+    entries: Vec<RegistryStartupEntry>,
+    details: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StartupFinding {
+    name: String,
+    command: String,
+    source: String,
+    severity: String,
+    confidence: String,
+    reasons: Vec<String>,
+    recommendation: String,
+}
+
+
+#[derive(Serialize)]
+struct StartupDetectionReport {
+    success: bool,
+    total_findings: usize,
+    high_findings: usize,
+    medium_findings: usize,
+    low_findings: usize,
+    findings: Vec<StartupFinding>,
+    details: String,
+}
+
 
 #[derive(Serialize, Deserialize)]
 struct FirewallStatus {
@@ -2095,6 +2164,421 @@ fn inspect_startup_entries() -> StartupInspectionReport {
     }
 }
 
+#[tauri::command]
+fn inspect_startup_folders() -> StartupFolderReport {
+    let startup_paths = vec![
+        (
+            "Current User".to_string(),
+            std::env::var("APPDATA")
+                .map(|path| {
+                    PathBuf::from(path)
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Start Menu")
+                        .join("Programs")
+                        .join("Startup")
+                }),
+        ),
+        (
+            "All Users".to_string(),
+            std::env::var("PROGRAMDATA")
+                .map(|path| {
+                    PathBuf::from(path)
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Start Menu")
+                        .join("Programs")
+                        .join("Startup")
+                }),
+        ),
+    ];
+
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+
+    for (folder_type, path_result) in startup_paths {
+        let folder_path = match path_result {
+            Ok(path) => path,
+            Err(error) => {
+                errors.push(format!(
+                    "Could not locate {} startup folder: {}",
+                    folder_type, error
+                ));
+                continue;
+            }
+        };
+
+        if !folder_path.exists() {
+            continue;
+        }
+
+        let directory = match fs::read_dir(&folder_path) {
+            Ok(directory) => directory,
+            Err(error) => {
+                errors.push(format!(
+                    "Could not read {} startup folder: {}",
+                    folder_type, error
+                ));
+                continue;
+            }
+        };
+
+        for item in directory {
+            let item = match item {
+                Ok(item) => item,
+                Err(error) => {
+                    errors.push(format!("Could not read folder entry: {}", error));
+                    continue;
+                }
+            };
+
+            let file_type = match item.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    errors.push(format!("Could not inspect an entry: {}", error));
+                    continue;
+                }
+            };
+
+            // Only inspect regular files. Skip directories and symbolic links.
+            if !file_type.is_file() {
+                continue;
+            }
+
+            let file_path = item.path();
+
+            let name = item.file_name().to_string_lossy().to_string();
+
+            let extension = file_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+
+            entries.push(StartupFolderEntry {
+                name,
+                path: file_path.to_string_lossy().to_string(),
+                extension,
+                folder_type: folder_type.clone(),
+            });
+        }
+    }
+
+    let total_entries = entries.len();
+    let success = errors.is_empty();
+
+    let details = if errors.is_empty() {
+        String::from(
+            "Startup folders inspected successfully. No files were modified."
+        )
+    } else {
+        errors.join("; ")
+    };
+
+    StartupFolderReport {
+        success,
+        total_entries,
+        entries,
+        details,
+    }
+}
+
+#[tauri::command]
+fn inspect_startup_registry() -> RegistryStartupReport {
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+
+        $registryLocations = @(
+            @{
+                Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+                Scope = 'Current User'
+            },
+            @{
+                Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+                Scope = 'Current User'
+            },
+            @{
+                Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+                Scope = 'All Users'
+            },
+            @{
+                Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+                Scope = 'All Users'
+            },
+            @{
+                Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+                Scope = 'All Users (32-bit)'
+            },
+            @{
+                Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce'
+                Scope = 'All Users (32-bit)'
+            }
+        )
+
+        $entries = @()
+
+        foreach ($location in $registryLocations) {
+            if (Test-Path -LiteralPath $location.Path) {
+                $properties = Get-ItemProperty -LiteralPath $location.Path
+
+                foreach ($property in $properties.PSObject.Properties) {
+                    if ($property.Name -notlike 'PS*') {
+                        $entries += [PSCustomObject]@{
+                            Name = $property.Name
+                            Command = [string]$property.Value
+                            RegistryPath = $location.Path
+                            Scope = $location.Scope
+                        }
+                    }
+                }
+            }
+        }
+
+        ConvertTo-Json -InputObject @($entries) -Depth 4 -Compress
+    "#;
+
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ])
+        .output();
+
+    match output {
+        Ok(result) => {
+            if !result.status.success() {
+                return RegistryStartupReport {
+                    success: false,
+                    total_entries: 0,
+                    entries: Vec::new(),
+                    details: String::from_utf8_lossy(&result.stderr).to_string(),
+                };
+            }
+
+            let json_output =
+                String::from_utf8_lossy(&result.stdout).trim().to_string();
+
+            let entries: Vec<RegistryStartupEntry> =
+                match serde_json::from_str(&json_output) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        return RegistryStartupReport {
+                            success: false,
+                            total_entries: 0,
+                            entries: Vec::new(),
+                            details: format!(
+                                "Could not parse Registry startup information: {}",
+                                error
+                            ),
+                        };
+                    }
+                };
+
+            let total_entries = entries.len();
+
+            RegistryStartupReport {
+                success: true,
+                total_entries,
+                entries,
+                details: String::from(
+                    "Registry startup entries inspected successfully. No Registry settings were changed."
+                ),
+            }
+        }
+
+        Err(error) => RegistryStartupReport {
+            success: false,
+            total_entries: 0,
+            entries: Vec::new(),
+            details: format!(
+                "Could not execute Registry inspection: {}",
+                error
+            ),
+        },
+    }
+}
+
+fn analyze_single_startup_entry(
+    name: String,
+    command: String,
+    source: String,
+) -> Option<StartupFinding> {
+    let lower_command = command.to_lowercase();
+
+    let mut reasons = Vec::new();
+
+    // Check for execution from temporary directories.
+    if lower_command.contains("\\appdata\\local\\temp\\")
+        || lower_command.contains("\\windows\\temp\\")
+        || lower_command.contains("\\temp\\")
+    {
+        reasons.push(
+            "The startup command references a temporary directory.".to_string()
+        );
+    }
+
+    // Check for encoded PowerShell commands.
+    if lower_command.contains("-encodedcommand")
+        || lower_command.contains(" -enc ")
+    {
+        reasons.push(
+            "The command contains an encoded PowerShell execution pattern.".to_string()
+        );
+    }
+
+    // Check for script execution utilities.
+    let script_tools = [
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe",
+        "rundll32.exe",
+        "regsvr32.exe",
+    ];
+
+    if script_tools.iter().any(|tool| lower_command.contains(tool)) {
+        reasons.push(
+            "The command uses a Windows script or execution utility that deserves review."
+                .to_string()
+        );
+    }
+
+    // Check for hidden PowerShell execution.
+    if lower_command.contains("powershell")
+        && lower_command.contains("-windowstyle hidden")
+    {
+        reasons.push(
+            "PowerShell is configured to run with a hidden window.".to_string()
+        );
+    }
+
+    // Check for script files.
+    let script_extensions = [
+        ".ps1",
+        ".vbs",
+        ".js",
+        ".bat",
+        ".cmd",
+        ".hta",
+    ];
+
+    if script_extensions
+        .iter()
+        .any(|extension| lower_command.contains(extension))
+    {
+        reasons.push(
+            "The startup command references a script file.".to_string()
+        );
+    }
+
+    if reasons.is_empty() {
+        return None;
+    }
+
+    let severity = if reasons.len() >= 3 {
+        "High"
+    } else if reasons.len() >= 2 {
+        "Medium"
+    } else {
+        "Low"
+    };
+
+    let confidence = if reasons.len() >= 3 {
+        "Medium"
+    } else {
+        "Low"
+    };
+
+    Some(StartupFinding {
+        name,
+        command,
+        source,
+        severity: severity.to_string(),
+        confidence: confidence.to_string(),
+        reasons,
+        recommendation: String::from(
+            "Review the application, its file location, and its publisher before deciding whether action is necessary."
+        ),
+    })
+}
+
+#[tauri::command]
+fn analyze_startup_entries(
+    applications: Vec<StartupEntry>,
+    folder_entries: Vec<StartupFolderEntry>,
+    registry_entries: Vec<RegistryStartupEntry>,
+) -> StartupDetectionReport {
+    let mut findings = Vec::new();
+
+    // Analyse registered Windows startup applications.
+    for entry in applications {
+        let name = entry.name.unwrap_or_else(|| "Unknown application".to_string());
+        let command = entry.command.unwrap_or_default();
+
+        if let Some(finding) = analyze_single_startup_entry(
+            name,
+            command,
+            "Windows Startup Application".to_string(),
+        ) {
+            findings.push(finding);
+        }
+    }
+
+    // Analyse Startup Folder entries.
+    for entry in folder_entries {
+        let command = entry.path.clone();
+
+        if let Some(finding) = analyze_single_startup_entry(
+            entry.name,
+            command,
+            format!("Startup Folder - {}", entry.folder_type),
+        ) {
+            findings.push(finding);
+        }
+    }
+
+    // Analyse Registry startup entries.
+    for entry in registry_entries {
+        if let Some(finding) = analyze_single_startup_entry(
+            entry.name,
+            entry.command,
+            format!("Registry - {}", entry.scope),
+        ) {
+            findings.push(finding);
+        }
+    }
+
+let total_findings = findings.len();
+
+let high_findings = findings
+    .iter()
+    .filter(|finding| finding.severity == "High")
+    .count();
+
+let medium_findings = findings
+    .iter()
+    .filter(|finding| finding.severity == "Medium")
+    .count();
+
+let low_findings = findings
+    .iter()
+    .filter(|finding| finding.severity == "Low")
+    .count();
+
+StartupDetectionReport {
+    success: true,
+    total_findings,
+    high_findings,
+    medium_findings,
+    low_findings,
+    findings,
+    details: String::from(
+        "Startup entries analysed using heuristic indicators. Findings are potential concerns, not confirmation of malware. No system settings were changed."
+    ),
+}  
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2116,7 +2600,10 @@ pub fn run() {
     scan_junk_files,
     verify_junk_files,
     cleanup_junk_files,
-    inspect_startup_entries    
+    inspect_startup_entries,
+    inspect_startup_folders, 
+       inspect_startup_registry,
+       analyze_startup_entries,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

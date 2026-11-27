@@ -532,3 +532,120 @@ p { color: var(--muted); line-height: 1.65; }
   align-items: center;
   gap: 8px;
 }
+
+/* STARTUP INSPECTOR - SEVERITY SUMMARY */
+
+.firewall-results .security-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+
+.firewall-results .security-card {
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  text-align: center;
+}
+
+.firewall-results .security-card h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.firewall-results .security-card p {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+@media (max-width: 600px) {
+  .firewall-results .security-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* STARTUP INSPECTOR - SEVERITY BADGES */
+
+.startup-severity-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
+.startup-severity-high {
+  color: #ff7777;
+  background: rgba(255, 70, 70, 0.12);
+  border: 1px solid rgba(255, 70, 70, 0.3);
+}
+
+.startup-severity-medium {
+  color: #ffc36b;
+  background: rgba(255, 170, 50, 0.12);
+  border: 1px solid rgba(255, 170, 50, 0.3);
+}
+
+.startup-severity-low {
+  color: #9ee6a8;
+  background: rgba(70, 200, 110, 0.12);
+  border: 1px solid rgba(70, 200, 110, 0.3);
+}
+
+
+/* STARTUP INSPECTOR - FINDING CARDS */
+
+#startup-inspector .detail-row {
+  margin-bottom: 14px;
+  padding: 18px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+#startup-inspector .check-info {
+  min-width: 0;
+}
+
+#startup-inspector .check-info p {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+#startup-inspector .check-info ul {
+  padding-left: 22px;
+  line-height: 1.7;
+}
+
+#startup-inspector .check-info li {
+  margin-bottom: 6px;
+}
+
+/* STARTUP INSPECTOR - INFORMATION BANNER */
+
+#startup-inspector .startup-info-banner {
+  margin: 18px 0;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: rgba(198, 255, 77, 0.06);
+  border: 1px solid rgba(198, 255, 77, 0.2);
+  line-height: 1.6;
+}
+
+#startup-inspector .startup-info-banner strong {
+  display: block;
+  margin-bottom: 6px;
+  color: #c6ff4d;
+}
+
+#startup-inspector .startup-info-banner p {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.85;
+}
